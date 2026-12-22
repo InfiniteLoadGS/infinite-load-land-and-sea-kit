@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paths on any heightmap</title>
+<style>html, body { margin: 0; height: 100%; overflow: hidden; background: #9db4c4; font: 14px system-ui, sans-serif; } #msg { position: fixed; left: 12px; bottom: 12px; background: #0b1c28cc; color: #fff; padding: 8px 12px; border-radius: 8px; }</style>
+<script type="importmap">{ "imports": {
+	"three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js", "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+	"three/tsl": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.tsl.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/" } }</script>
+</head>
+<body>
+<div id="msg">Loading…</div>
+<script type="module">
+// The path system on its own: a plain heightmap with one stream, without the rest of this project. Follow the numbered steps.
+import * as THREE from 'three/webgpu';
+import { vec2, vec3, float, positionWorld, normalWorld, mix, smoothstep, abs, mx_noise_float, uniform } from 'three/tsl';
+import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
+import { Trails } from '../src/trails/trails.js';
+import { Structures } from '../src/trails/structures.js';
+import { createTrailsGUI } from '../src/trails/ui.js';
+import { simplexJS } from '../src/debris/rules.js';
+import { FlyControls } from '../src/scene/fly.js';
+
+const msg = document.getElementById( 'msg' ), SIZE = 1200;
+if ( ! navigator.gpu ) { msg.textContent = 'This needs a browser with WebGPU.'; throw new Error( 'no WebGPU' ); }
+const renderer = new THREE.WebGPURenderer( { antialias: true } );
+renderer.shadowMap.enabled = true; renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.setPixelRatio( Math.min( devicePixelRatio, 1.5 ) ); document.body.appendChild( renderer.domElement );
+await renderer.init();
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera( 60, 1, 0.1, 5000 );
+scene.background = new THREE.Color( '#a9c1d4' ); scene.fog = new THREE.Fog( '#a9c1d4', 300, 2200 );
+const sun = new THREE.DirectionalLight( '#fff1dc', 3.4 ); sun.position.set( 300, 380, 160 ); sun.castShadow = true; sun.shadow.mapSize.set( 2048, 2048 ); sun.shadow.normalBias = 0.05;
+Object.assign( sun.shadow.camera, { left: - 60, right: 60, top: 60, bottom: - 60, far: 1200 } );
+scene.add( sun, sun.target, new THREE.HemisphereLight( '#cfe2f5', '#5a5140', 1.5 ) );
+
+// --- your land: a height function, and a stream if you have one
+const streamX = ( z ) => 60 + 70 * Math.sin( z / 190 ) + 18 * Math.sin( z / 61 ), HALF = 3.1;
+const hills = ( x, z ) => { const r = Math.hypot( x + 330, z + 120 ); return 14 + 175 * Math.exp( - ( ( r / 210 ) ** 2 ) ) + 95 * Math.exp( - ( ( Math.hypot( x - 390, z - 230 ) / 170 ) ** 2 ) ) + simplexJS( x / 150, z / 150, 1 ) * 9 + simplexJS( x / 42, z / 42, 2 ) * 1.8; };
+const across = ( x, z ) => Math.abs( x - streamX( z ) ), level = ( z ) => 9.5 - z * 0.006;
+const height = ( x, z ) => { const d = across( x, z ), t = THREE.MathUtils.smoothstep( d, HALF, 70 ), h = ( level( z ) + 0.5 ) * ( 1 - t ) + hills( x, z ) * t; return d < HALF * 1.6 ? Math.min( h, level( z ) - 1.1 * ( 1 - ( d / HALF ) ** 2 ) ) : h; };
+
+// 1 --- the system, before the ground material that reads it
+const trails = new Trails( renderer, { size: SIZE, texel: 1.5 } );
+// 2 --- tell it about the land. grid: a coarse survey for finding routes. points: exact heights along a route, and the stream
+const N = 150, C = SIZE / N, survey = {
+	center: { x: 0, z: 0 }, style: 'Forest trail', seed: 4,
+	grid: async () => { const h = new Float32Array( N * N ), wet = new Uint8Array( N * N ); for ( let j = 0; j < N; j ++ ) for ( let i = 0; i < N; i ++ ) { const x = - SIZE / 2 + i * C, z = - SIZE / 2 + j * C; h[ j * N + i ] = height( x, z ); wet[ j * N + i ] = across( x, z ) < HALF + C * 0.6 ? 1 : 0; } return { n: N, cell: C, ox: - SIZE / 2, oz: - SIZE / 2, h, wet, sea: - 100 }; },
+	points: async ( xz ) => { const out = new Float32Array( xz.length * 2 ); for ( let i = 0; i < xz.length / 2; i ++ ) { const x = xz[ i * 2 ], z = xz[ i * 2 + 1 ], d = across( x, z ) / HALF; out.set( [ height( x, z ), level( z ), d < 3 ? d : 9, HALF ], i * 4 ); } return out; },
+	places: () => [ { name: 'Camp', x: 230, z: - 150, note: 'tents, mostly' }, { name: 'Big Hill', x: - 330, z: - 120, note: 'uphill', steepest: 0.7 }, { name: 'Small Hill', x: 390, z: 230, note: 'less uphill', steepest: 0.7 }, { name: 'Far Bank', x: - 120, z: 330, note: 'across the water' }, { name: 'Corner', x: - 420, z: 380, note: 'a corner' } ].slice( 0, trails.settings.count + 1 ),
+};
+const structures = new Structures( scene ), wet = uniform( 0 );
+
+// 3 --- a ground shader that draws the path
+const material = new THREE.MeshStandardNodeMaterial();
+{
+	const p = positionWorld, n = mx_noise_float( p.mul( 0.35 ) ).toVar(), f = trails.field( p.xz ).toVar(), e = f.z.div( f.w ), fine = mx_noise_float( p.mul( 5 ) );
+	const worn = smoothstep( 1.3, 0.65, e.add( n.mul( 0.25 ) ).add( fine.mul( 0.12 ) ) ).mul( trails.u.wear ).min( 1 ), strip = smoothstep( 0.3, 0.12, e ).mul( smoothstep( 1.05, 1.3, f.w ) ).mul( trails.u.strip );
+	const grass = mix( vec3( 0.13, 0.19, 0.05 ), vec3( 0.27, 0.27, 0.1 ), n.mul( 0.5 ).add( 0.5 ) ), rock = smoothstep( 0.84, 0.72, normalWorld.y );
+	const land = mix( grass.mul( fine.mul( 0.25 ).add( 1 ) ), vec3( 0.3, 0.28, 0.25 ).mul( fine.mul( 0.3 ).add( 1 ) ), rock );
+	material.colorNode = mix( land, vec3( 0.34, 0.24, 0.15 ).mul( fine.mul( 0.35 ).add( 1 ) ).mul( mix( float( 1 ), float( 0.5 ), wet ) ), worn.mul( strip.mul( 0.8 ).oneMinus() ) );
+	material.roughnessNode = mix( float( 0.95 ), float( 0.35 ), wet.mul( worn ) );
+}
+const ground = new THREE.Mesh( new THREE.BufferGeometry(), material ); ground.receiveShadow = true; scene.add( ground );
+const water = new THREE.Mesh( new THREE.PlaneGeometry( SIZE, SIZE, 200, 200 ).rotateX( - Math.PI / 2 ), new THREE.MeshStandardMaterial( { color: '#2d5560', roughness: 0.08, transparent: true, opacity: 0.85 } ) );
+{ const P = water.geometry.attributes.position; for ( let i = 0; i < P.count; i ++ ) P.setY( i, level( P.getZ( i ) ) ); water.geometry.computeVertexNormals(); } scene.add( water );
+const trees = [ [ 2.2, 7, 5.6, '#2f4a24' ], [ 0.22, 3, 1.2, '#4a3726' ] ].map( ( [ r, h, , c ] ) => { const m = new THREE.InstancedMesh( new THREE.ConeGeometry( r, h, 8 ), new THREE.MeshStandardMaterial( { color: c, roughness: 0.95 } ), 5000 ); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; scene.add( m ); return m; } );
+
+async function build() {
+
+	msg.textContent = 'Finding the paths…';
+	await trails.build( survey );
+	// 4 --- cut the paths into the land, once
+	const fine = 480, g = new THREE.PlaneGeometry( SIZE, SIZE, fine, fine ).rotateX( - Math.PI / 2 ), P = g.attributes.position;
+	for ( let i = 0; i < P.count; i ++ ) { const x = P.getX( i ), z = P.getZ( i ), h = height( x, z ); P.setY( i, across( x, z ) < HALF * 1.8 ? h : trails.carveCPU( x, z, h ) ); }
+	g.computeVertexNormals(); ground.geometry.dispose(); ground.geometry = g;
+	// 5 --- bridges, signs and fences. For a character: solids = new SolidGroup( yourLand, structures.walk )
+	structures.build( trails, { seed: 4 } );
+	// 6 --- keep other things off the paths
+	const m4 = new THREE.Matrix4(); let n = 0, s = 9; const rnd = () => ( s = ( s * 16807 ) % 2147483647 ) / 2147483647;
+	for ( let k = 0; k < 9000 && n < 5000; k ++ ) { const x = ( rnd() - 0.5 ) * SIZE * 0.96, z = ( rnd() - 0.5 ) * SIZE * 0.96, y = height( x, z ), q = 0.7 + rnd() * 0.7; if ( simplexJS( x / 120, z / 120, 7 ) < 0 || y > 110 || trails.distance( x, z ) < 3 || across( x, z ) < 8 ) continue; trees.forEach( ( t, i ) => t.setMatrixAt( n, m4.makeScale( q, q, q ).setPosition( x, y + ( i ? 1.2 : 5.6 ) * q, z ) ) ); n ++; }
+	trees.forEach( ( t ) => { t.count = n; t.instanceMatrix.needsUpdate = true; } );
+	gui?.refreshInfo();
+	msg.textContent = 'Drag to look, W A S D to move, Q / E down and up';
+
+}
+let gui = null;
+await build();
+const panel = new GUI( { title: 'Paths' } ); gui = createTrailsGUI( panel, trails, structures, build ); gui.open(); panel.add( wet, 'value', 0, 1, 0.01 ).name( 'Wet' );
+const solid = ( x, z ) => Math.max( trails.carveCPU( x, z, height( x, z ) ), structures.walk.ground( x, z, camera.position.y - 1 ) );
+const fly = new FlyControls( camera, renderer.domElement, solid );
+const bridge = trails.crossings[ 0 ]; if ( bridge ) { const { A, B, ya, span } = bridge; camera.position.set( A[ 0 ] - ( B[ 0 ] - A[ 0 ] ) / span * 9 + 5, ya + 4, A[ 1 ] - ( B[ 1 ] - A[ 1 ] ) / span * 9 + 5 ); camera.lookAt( B[ 0 ], ya, B[ 1 ] ); }
+fly.set( 'fly' );
+const size = () => { renderer.setSize( innerWidth, innerHeight ); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }; size(); addEventListener( 'resize', size );
+const timer = new THREE.Timer();
+function step( dt ) { fly.update( dt ); structures.update( camera ); sun.target.position.copy( camera.position ).setY( 20 ); sun.position.copy( sun.target.position ).add( new THREE.Vector3( 300, 380, 160 ) ); renderer.render( scene, camera ); }
+if ( ! window.__options ) renderer.setAnimationLoop( () => { timer.update(); step( Math.min( timer.getDelta(), 0.1 ) ); } );
+window.ocean = { step, renderer, camera, scene, trails, structures };
+</script>
+</body>
+</html>

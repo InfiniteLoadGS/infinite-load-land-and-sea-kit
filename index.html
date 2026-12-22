@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Infinite Load Land and Sea Kit</title>
+<meta name="description" content="Endless generated landscapes in a real ocean, in your browser. A free, MIT-licensed kit for three.js and WebGPU.">
+<meta property="og:title" content="Infinite Load Land and Sea Kit">
+<meta property="og:description" content="Endless generated landscapes in a real ocean, in your browser. Free for three.js and WebGPU.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:site" content="@InfiniteLoadGS">
+<meta property="og:image" content="https://infiniteloadgs.github.io/infinite-load-land-and-sea-kit/docs/images/coast.jpg">
+<style>
+	html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1620; color: #e8eef2; font: 13px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; }
+	canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+	.hud { position: fixed; left: 12px; bottom: 12px; padding: 8px 11px; background: rgba(6, 14, 20, 0.55); border-radius: 8px; backdrop-filter: blur(6px); pointer-events: none; font-variant-numeric: tabular-nums; }
+	.apptitle { position: fixed; left: 12px; top: 10px; pointer-events: none; text-shadow: 0 1px 3px rgba(0,0,0,0.5); }
+	.apptitle b { font-size: 15px; letter-spacing: 0.02em; }
+	.apptitle span { opacity: 0.75; }
+	.hud .spd { display: block; font-size: 28px; font-weight: 700; line-height: 1.1; margin-bottom: 2px; }
+	.hud .spd small { font-size: 14px; font-weight: 500; opacity: 0.8; }
+	.boatpad { position: fixed; inset: auto 0 96px 0; display: none; justify-content: space-between; padding: 0 16px; pointer-events: none; }
+	.boatpad.show { display: flex; }
+	.boatpad .grp { display: flex; gap: 12px; pointer-events: auto; }
+	.boatpad button { width: 68px; height: 68px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.35); background: rgba(6,14,20,0.45); color: #fff; font-size: 24px; touch-action: none; user-select: none; -webkit-user-select: none; backdrop-filter: blur(6px); }
+	.boatpad button.on { background: rgba(255,255,255,0.3); }
+	.modes { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 4px; padding: 4px; border-radius: 10px; background: rgba(6, 14, 20, 0.6); backdrop-filter: blur(6px); }
+	.modes button { min-height: 40px; padding: 0 15px; border: 0; border-radius: 7px; background: none; color: #e8eef2; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+	.modes button[aria-pressed=true] { background: #fff; color: #0b2233; }
+	.modes button:focus-visible { outline: 2px solid #ffd15c; }
+	.walkpad { display: none; }
+	.walkpad.show { display: block; }
+	.walkpad .stick { position: fixed; left: 90px; top: calc(100% - 150px); width: 110px; height: 110px; margin: -55px 0 0 -55px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.35); background: rgba(6,14,20,0.3); display: grid; place-items: center; pointer-events: none; opacity: 0.6; }
+	.walkpad .stick.on { opacity: 1; }
+	.walkpad .stick i { width: 46px; height: 46px; border-radius: 50%; background: rgba(255,255,255,0.6); }
+	.walkpad button { position: fixed; right: 20px; bottom: 100px; width: 72px; height: 72px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.35); background: rgba(6,14,20,0.45); color: #fff; font-size: 26px; touch-action: none; user-select: none; -webkit-user-select: none; }
+	@media (max-width: 620px) { .hud, .apptitle span { display: none; } .modes { left: auto; right: 10px; transform: none; } .modes button { padding: 0 11px; } }
+	@media (hover: hover) and (pointer: fine) { .walkpad { display: none !important; } .boatpad { display: none !important; } }
+	#status { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; }
+	#status.busy { inset: auto auto 50% 50%; transform: translate(50%, 50%); right: 50%; left: auto; padding: 12px 20px; border-radius: 10px; background: rgba(6, 14, 20, 0.7); }
+	#status.hidden { display: none; }
+	#menu { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; justify-content: flex-end; overflow: auto; background: #0b1620 url(preview.jpg) center / cover; font-size: 16px; }
+	#menu > form { padding: 90px max(20px, 5vw) 28px; background: linear-gradient(transparent, rgba(5, 18, 32, 0.88) 45%); }
+	#menu h1 { margin: 0; font-size: clamp(36px, 7vw, 52px); line-height: 1.05; }
+	#menu p { margin: 8px 0 16px; max-width: 60ch; }
+	#menu fieldset { border: 0; margin: 0 0 14px; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+	#menu legend { padding: 0 0 6px; font-weight: 600; }
+	#menu label { position: relative; cursor: pointer; }
+	#menu input { position: absolute; opacity: 0; }
+	#menu label span { display: grid; place-items: center; min-height: 44px; padding: 0 16px; border-radius: 8px; background: rgba(255, 255, 255, 0.16); }
+	#menu input:checked + span { background: #fff; color: #0b2233; font-weight: 600; }
+	#menu input:focus-visible + span, #menu button:focus-visible { outline: 3px solid #ffd15c; outline-offset: 2px; }
+	#menu button { min-height: 50px; padding: 0 34px; border: 0; border-radius: 8px; background: #ffd15c; color: #14222c; font: 700 18px system-ui, sans-serif; cursor: pointer; }
+	#menu .by { margin: 18px 0 0; font-size: 14px; }
+	#menu a { display: inline-block; padding: 6px 0; color: #ffd15c; }
+	#menu a:focus-visible { outline: 3px solid #ffd15c; outline-offset: 2px; }
+	#menu[hidden] { display: none; }
+	.error { max-width: 520px; background: #13222d; border: 1px solid #2c4657; border-radius: 12px; padding: 22px 26px; text-align: left; }
+	.error h1 { font-size: 18px; margin: 0 0 8px; }
+	.error p { margin: 6px 0; color: #c3d2dc; }
+	.error code { background: #0b1620; padding: 1px 5px; border-radius: 4px; }
+</style>
+<script type="importmap">
+{
+	"imports": {
+		"three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+		"three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+		"three/tsl": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.tsl.js",
+		"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+	}
+}
+</script>
+</head>
+<body>
+<div class="apptitle"><b>Infinite Load Land and Sea Kit</b> <span>· procedural terrain in an FFT ocean · drag to orbit, scroll to zoom · G walk (WASD, Shift run, Space jump) · F fly · B boat</span></div>
+<div id="status">Loading…</div>
+<div id="menu" hidden><form>
+	<h1>Infinite Load Land and Sea Kit</h1>
+	<p>A generated landscape in a simulated ocean. The first start takes a moment: it downloads about 23 MB, then builds and erodes the land.</p>
+	<fieldset id="lands"><legend>Landscape</legend></fieldset>
+	<fieldset id="quality"><legend>Quality</legend></fieldset>
+	<button type="submit">Start</button>
+	<p class="by">Free and open source, by <a href="https://infiniteloadstudio.com" target="_blank" rel="noopener">Infinite Load Game Studios</a> · <a href="https://x.com/InfiniteLoadGS" target="_blank" rel="noopener">X</a> · <a href="https://ko-fi.com/Infiniteloadgs" target="_blank" rel="noopener">Ko-fi</a> · <a href="CREDITS.md" target="_blank">Credits</a></p>
+</form></div>
+<script type="module">
+	import { start, NoWebGPU, optionsFromURL } from './src/main.js';
+	import { TERRAIN_PRESETS } from './src/terrain/presets.js';
+
+	const status = document.getElementById( 'status' );
+	const fail = ( title, detail ) => {
+
+		status.classList.remove( 'hidden' );
+		status.innerHTML = `<div class="error"><h1>${ title }</h1><p>${ detail }</p>
+			<p>This demo builds its land and sea in WebGPU compute shaders, so it does not fall back to WebGL.
+			Try a current Chrome, Edge (113+) or Brave on desktop, Safari 26+, or Firefox 141+ on Windows. On Linux Chrome, WebGPU may need
+			<code>chrome://flags/#enable-unsafe-webgpu</code>.</p></div>`;
+
+	};
+
+	async function run( options ) {
+
+		status.classList.remove( 'hidden' );
+		try {
+
+			const app = await start( document.body, { ...options, onStatus: ( t ) => status.textContent = t } );
+			status.classList.add( 'hidden' );
+			window.ocean = app;
+
+		} catch ( e ) {
+
+			console.error( e );
+			if ( e instanceof NoWebGPU ) fail( 'WebGPU is not available', e.message );
+			else fail( 'The world failed to start', String( e && e.message || e ) );
+
+		}
+
+	}
+
+	// Options in the address bar start straight away; otherwise ask first
+	const options = { ...optionsFromURL(), ...( window.__options || {} ) }, menu = document.getElementById( 'menu' );
+	if ( location.search || window.__options ) run( options );
+	else {
+
+		const choices = ( id, name, list, on ) => document.getElementById( id ).insertAdjacentHTML( 'beforeend', list.map( ( [ v, t ] ) => `<label><input type="radio" name="${ name }" value="${ v }"${ v === on ? ' checked' : '' }><span>${ t }</span></label>` ).join( '' ) );
+		choices( 'lands', 'preset', Object.keys( TERRAIN_PRESETS ).map( ( n ) => [ n, n ] ), options.preset );
+		choices( 'quality', 'quality', [ [ 'low', 'Low' ], [ 'medium', 'Medium' ], [ 'high', 'High (desktop graphics card)' ] ], 'medium' );
+		status.classList.add( 'hidden' );
+		menu.hidden = false;
+		menu.querySelector( 'form' ).addEventListener( 'submit', ( e ) => {
+
+			e.preventDefault();
+			const f = new FormData( e.target );
+			menu.hidden = true;
+			run( { ...options, preset: f.get( 'preset' ), quality: f.get( 'quality' ) } );
+
+		} );
+
+	}
+</script>
+</body>
+</html>

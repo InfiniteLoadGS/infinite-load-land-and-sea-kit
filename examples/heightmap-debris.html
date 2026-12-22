@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Debris on any heightmap</title>
+<style>html, body { margin: 0; height: 100%; overflow: hidden; background: #9db4c4; font: 14px system-ui, sans-serif; } #msg { position: fixed; left: 12px; bottom: 12px; background: #0b1c28cc; color: #fff; padding: 8px 12px; border-radius: 8px; }</style>
+<script type="importmap">{ "imports": {
+	"three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js", "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+	"three/tsl": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.tsl.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/" } }</script>
+</head>
+<body>
+<div id="msg">Loading…</div>
+<script type="module">
+// The rock and debris system on its own, on a plain heightmap, without the rest of this project.
+// Replace makeHeights() with your own data, and pass your river, sediment, forest and road maps if you have them.
+import * as THREE from 'three/webgpu';
+import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
+import { Debris, loadDebrisAssets } from '../src/debris/debris.js';
+import { heightmapGround } from '../src/debris/ground.js';
+import { LANDSCAPES, simplexJS } from '../src/debris/rules.js';
+import { FlyControls } from '../src/scene/fly.js';
+
+const msg = document.getElementById( 'msg' ), N = 512, SIZE = 400;
+if ( ! navigator.gpu ) { msg.textContent = 'This needs a browser with WebGPU.'; throw new Error( 'no WebGPU' ); }
+
+// --- your data: heights in metres, a river map, a road mask
+function makeHeights() {
+
+	const h = new Float32Array( N * N ), river = new Uint8Array( N * N * 4 ), road = new Uint8Array( N * N * 4 );
+	for ( let j = 0; j < N; j ++ ) for ( let i = 0; i < N; i ++ ) {
+
+		const x = ( ( i + 0.5 ) / N - 0.5 ) * SIZE, z = ( ( j + 0.5 ) / N - 0.5 ) * SIZE, k = j * N + i;
+		const course = x + 26 * Math.sin( z * 0.021 ), valley = Math.min( 1, Math.abs( course ) / 70 );
+		const wall = THREE.MathUtils.smoothstep( Math.abs( course ) + simplexJS( x / 60, z / 60, 3 ) * 14, 46, 74 );
+		h[ k ] = 10 + valley * valley * 7 + wall * 34 + simplexJS( x / 45, z / 45, 1 ) * 1.6 * valley + simplexJS( x / 13, z / 13, 2 ) * 0.35;
+		river[ k * 4 ] = 255 * ( 1 - THREE.MathUtils.smoothstep( Math.abs( course ), 5, 13 ) );
+		road[ k * 4 ] = Math.abs( course - 27 ) < 3 ? 0 : 255; // 0 = keep clear
+
+	}
+	return { h, river, road };
+
+}
+const { h, river, road } = makeHeights();
+const map = ( data, type, format ) => { const t = new THREE.DataTexture( data, N, N, format, type ); t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true; return t; };
+const heights = map( Uint16Array.from( h, ( v ) => THREE.DataUtils.toHalfFloat( v ) ), THREE.HalfFloatType, THREE.RedFormat );
+
+const renderer = new THREE.WebGPURenderer( { antialias: true } );
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.appendChild( renderer.domElement );
+await renderer.init();
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera( 60, 1, 0.1, 1500 );
+scene.background = new THREE.Color( '#9db4c4' ); scene.fog = new THREE.Fog( '#9db4c4', 60, 420 );
+scene.add( new THREE.HemisphereLight( '#cfe2f2', '#6a5f50', 1.6 ) );
+const sun = new THREE.DirectionalLight( '#fff0dc', 4 ); sun.castShadow = true; sun.shadow.mapSize.set( 2048, 2048 ); sun.shadow.bias = - 0.0005;
+Object.assign( sun.shadow.camera, { left: - 60, right: 60, top: 60, bottom: - 60, far: 400 } ); scene.add( sun, sun.target );
+
+// --- three lines: describe the ground, make the system, add it
+const ground = heightmapGround( { texture: heights, data: h, size: SIZE, flow: map( river, THREE.UnsignedByteType, THREE.RGBAFormat ), mask: map( road, THREE.UnsignedByteType, THREE.RGBAFormat ), cpuMaps: { flow: river, mask: road }, seed: 5 } );
+const debris = new Debris( renderer, ground, await loadDebrisAssets(), { quality: 'medium', cpu: new URLSearchParams( location.search ).get( 'placement' ) === 'cpu' } );
+debris.setLandscape( 'River' );
+scene.add( debris.group );
+
+const geo = new THREE.PlaneGeometry( SIZE, SIZE, N - 1, N - 1 ).rotateX( - Math.PI / 2 ), pos = geo.attributes.position, col = new Float32Array( pos.count * 3 ), C = new THREE.Color();
+for ( let i = 0; i < pos.count; i ++ ) { pos.setY( i, ground.heightAt( pos.getX( i ), pos.getZ( i ) ) ); }
+geo.computeVertexNormals();
+for ( let i = 0; i < pos.count; i ++ ) { const up = geo.attributes.normal.getY( i ); C.set( '#77705f' ).lerp( new THREE.Color( '#7f7a72' ), up < 0.85 ? 1 : 0 ).lerp( new THREE.Color( '#8b857b' ), river[ i * 4 ] / 255 ).lerp( new THREE.Color( '#a08f70' ), road[ i * 4 ] ? 0 : 1 ).toArray( col, i * 3 ); }
+geo.setAttribute( 'color', new THREE.BufferAttribute( col, 3 ) );
+const land = new THREE.Mesh( geo, new THREE.MeshStandardMaterial( { vertexColors: true, roughness: 1 } ) ); land.receiveShadow = true; scene.add( land );
+
+const fly = new FlyControls( camera, renderer.domElement, ground.heightAt );
+camera.position.set( - 12, ground.heightAt( - 12, 60 ) + 2.2, 60 ); camera.lookAt( - 24, 10, 30 ); fly.set( 'fly' );
+
+const gui = new GUI( { title: 'Debris' } ), opt = { landscape: 'River' };
+gui.add( opt, 'landscape', Object.keys( LANDSCAPES ) ).onChange( ( v ) => debris.setLandscape( v ) );
+for ( const k in debris.layers ) { const L = debris.layers[ k ], f = gui.addFolder( k ); f.add( L.density, 'value', 0, 3 ).name( 'density' ); f.add( L.size, 'value', 0.4, 2 ).name( 'size' ); f.add( L.range, 'value', L.maxRange * 0.2, L.maxRange ).name( 'fade distance' ); }
+gui.add( debris.uniforms.cluster, 'value', 0, 1.6 ).name( 'clustering' ); gui.add( debris.uniforms.slopeLimit, 'value', 0.3, 2 ).name( 'slope limit' );
+
+const size = () => { renderer.setSize( innerWidth, innerHeight ); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }; size(); addEventListener( 'resize', size );
+const timer = new THREE.Timer();
+function step( dt ) {
+
+	fly.update( dt );
+	// the same collision calls a character would make: do not pass through rocks, do stand on them
+	const feet = camera.position.clone(); feet.y -= 1.6; debris.colliders.resolve( feet ); camera.position.x = feet.x; camera.position.z = feet.z;
+	camera.position.y = Math.max( camera.position.y, debris.colliders.ground( feet.x, feet.z, feet.y ) + 1.6 );
+	sun.target.position.set( camera.position.x, 10, camera.position.z ); sun.position.copy( sun.target.position ).add( new THREE.Vector3( 90, 120, 60 ) );
+	camera.updateMatrixWorld();
+	debris.update( camera, camera.position );
+	renderer.render( scene, camera );
+
+}
+msg.textContent = 'Drag to look, W A S D to move, Q / E down and up';
+if ( ! window.__options ) renderer.setAnimationLoop( () => { timer.update(); step( Math.min( timer.getDelta(), 0.1 ) ); } );
+window.ocean = { step, renderer, debris, camera, scene };
+</script>
+</body>
+</html>

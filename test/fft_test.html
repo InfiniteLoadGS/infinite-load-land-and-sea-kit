@@ -1,0 +1,48 @@
+<!DOCTYPE html><html><head><meta charset="utf-8">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head><body><script type="module">
+import * as THREE from 'three/webgpu';
+import { OceanSimulation } from '../src/ocean/simulation.js';
+import { dispersionCPU } from '../src/ocean/spectrum.js';
+const out = {};
+try {
+const renderer = new THREE.WebGPURenderer();
+await renderer.init();
+out.backend = renderer.backend.isWebGPUBackend ? 'webgpu' : 'other';
+const sim = new OceanSimulation(renderer, { size: 256 });
+const N = sim.N, NN = N*N, C = sim.cascades.length;
+sim.time = 0; sim.params.timeScale = 1;
+const t0 = performance.now();
+sim.update(3.7);  // time = 3.7 s
+const h0 = new Float32Array(await renderer.getArrayBufferAsync(sim.h0.value));
+const A = new Float32Array(await renderer.getArrayBufferAsync(sim.A.value));
+out.ms = performance.now()-t0;
+// CPU reference: evolve + naive-ish 2D inverse FFT of the height spectrum for cascade c
+function fft1(re, im, inv) { const n = re.length; for (let i=1,j=0;i<n;i++){let b=n>>1; for(;j&b;b>>=1) j^=b; j^=b; if(i<j){[re[i],re[j]]=[re[j],re[i]];[im[i],im[j]]=[im[j],im[i]];}}
+  for (let len=2; len<=n; len<<=1){ const ang=(inv?2:-2)*Math.PI/len; for(let i=0;i<n;i+=len) for(let k=0;k<len/2;k++){ const c=Math.cos(ang*k), s=Math.sin(ang*k); const ur=re[i+k], ui=im[i+k]; const vr=re[i+k+len/2]*c-im[i+k+len/2]*s, vi=re[i+k+len/2]*s+im[i+k+len/2]*c; re[i+k]=ur+vr; im[i+k]=ui+vi; re[i+k+len/2]=ur-vr; im[i+k+len/2]=ui-vi; } } }
+out.cascades = [];
+for (let c=0;c<C;c++){
+  const L = sim.cascades[c].L, dk = 2*Math.PI/L, t = sim.time;
+  const re = new Float64Array(NN), im = new Float64Array(NN);
+  for (let m=0;m<N;m++) for (let n=0;n<N;n++){ const i=c*NN+m*N+n; const kx=(n-N/2)*dk, kz=(m-N/2)*dk; const k=Math.hypot(kx,kz);
+    const w = dispersionCPU(k, true).w; const cs=Math.cos(w*t), sn=Math.sin(w*t);
+    const [a,b,cc,d] = [h0[i*4],h0[i*4+1],h0[i*4+2],h0[i*4+3]];
+    re[m*N+n] = a*cs + b*sn + cc*cs - d*sn; im[m*N+n] = b*cs - a*sn + d*cs + cc*sn; }
+  // rows then columns
+  const rr=new Float64Array(N), ri=new Float64Array(N);
+  for (let m=0;m<N;m++){ for(let n=0;n<N;n++){rr[n]=re[m*N+n];ri[n]=im[m*N+n];} fft1(rr,ri,true); for(let n=0;n<N;n++){re[m*N+n]=rr[n];im[m*N+n]=ri[n];} }
+  for (let n=0;n<N;n++){ for(let m=0;m<N;m++){rr[m]=re[m*N+n];ri[m]=im[m*N+n];} fft1(rr,ri,true); for(let m=0;m<N;m++){re[m*N+n]=rr[m];im[m*N+n]=ri[m];} }
+  let maxErr=0, maxImag=0, varG=0, maxH=0;
+  for (let z=0;z<N;z++) for (let x=0;x<N;x++){ const sgn=((x+z)&1)?-1:1; const cpu = re[z*N+x]*sgn; const gpu = A[(c*NN+z*N+x)*4+2]*sgn;
+    maxErr=Math.max(maxErr,Math.abs(cpu-gpu)); maxImag=Math.max(maxImag,Math.abs(im[z*N+x])); varG+=gpu*gpu; maxH=Math.max(maxH,Math.abs(gpu)); }
+  varG/=NN;
+  const kMin=sim.cascades[c].kMin,kMax=sim.cascades[c].kMax;
+  out.cascades.push({L, maxErr, maxH, imagOfHeightOnly_note:'im = Dxz', varGPU: varG});
+}
+const { cascadeVarianceCPU } = await import('../src/ocean/spectrum.js');
+out.varCPU = sim.cascades.map(c=>cascadeVarianceCPU(sim.params,c.L,N,c.kMin,c.kMax));
+out.Hs_expected = sim.significantWaveHeight();
+out.Hs_gpu = 4*Math.sqrt(out.cascades.reduce((s,c)=>s+c.varGPU,0));
+} catch(e) { out.error = String(e.stack||e); }
+window.__out = out;
+</script></body></html>

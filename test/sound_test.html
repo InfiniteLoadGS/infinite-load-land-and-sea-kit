@@ -1,0 +1,13 @@
+<!DOCTYPE html><meta charset=utf-8><script type=module>
+import { BoatSound } from '../src/scene/sound.js';
+const SR=44100, D=8, out={};
+const stats=(b)=>{ const d=b.getChannelData(0), seg=(a,z)=>{ let e=0,p=0,hf=0; for(let i=a*SR|0;i<(z*SR|0);i++){ e+=d[i]**2; p=Math.max(p,Math.abs(d[i])); if(i) hf+=(d[i]-d[i-1])**2; } const n=(z-a)*SR; return {rms_dB:+(10*Math.log10(e/n+1e-12)).toFixed(1),peak:+p.toFixed(2),brightness_Hz:Math.round(Math.sqrt(hf/e)*SR/6.283)}; }; return {cruise:seg(2,3.9),slam:seg(4,4.5),after:seg(6.5,8)}; };
+{ const c=new OfflineAudioContext(1,SR*D,SR), f=c.createBiquadFilter(), g=c.createGain(); f.type='lowpass'; const rpm=1; f.frequency.value=250+rpm*900; g.gain.value=.14;
+  const o=c.createOscillator(),o2=c.createOscillator(),g2=c.createGain(); o.type='sawtooth';o2.type='square';o.frequency.value=102;o2.frequency.value=51;g2.gain.value=.35;o.connect(f);o2.connect(g2).connect(f);f.connect(g).connect(c.destination);o.start();o2.start();
+  const len=SR*.6,b=c.createBuffer(1,len,SR),d=b.getChannelData(0); for(let i=0;i<len;i++) d[i]=(Math.random()*2-1)*Math.pow(1-i/len,3); const s=c.createBufferSource(); s.buffer=b; const l=c.createBiquadFilter(); l.type='lowpass'; l.frequency.value=2500; const gg=c.createGain(); gg.gain.value=.42; s.connect(l).connect(gg).connect(c.destination); s.start(4);
+  out.before=stats(await c.startRendering()); }
+{ const c=new OfflineAudioContext(1,SR*D,SR), s=new BoatSound(); s.build(c); s.update({throttle:1,speed:10,propWet:1,driving:true});
+  c.suspend(4).then(()=>{ s.slam(.8); c.resume(); }); const b=await c.startRendering(); out.after=stats(b);
+  const d=b.getChannelData(0); let clip=0,nan=0; for(const v of d){ if(Math.abs(v)>.99) clip++; if(v!==v) nan++; } out.clip=clip; out.nan=nan; }
+window.__out=out;
+</script>
